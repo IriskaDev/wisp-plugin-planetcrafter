@@ -27,6 +27,19 @@ function formatCompletionPct(val: number): string {
   return `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
 }
 
+const WEATHER_LABELS_CN: Readonly<Record<string, string>> = {
+  clear: '晴朗',
+  meteor_shower: '流星雨',
+  storm: '风暴',
+  rain: '降雨',
+  overcast: '阴天',
+};
+
+function formatWeatherLabel(raw: string): string {
+  const key = raw.trim().toLowerCase();
+  return WEATHER_LABELS_CN[key] ?? raw;
+}
+
 export interface PcWorldViewInput {
   readonly username: string;
   readonly runtimeStateLabel: string;
@@ -84,8 +97,10 @@ export function renderPcWorldView(input: PcWorldViewInput): string {
         }`
       : '';
   const weatherParts: string[] = [];
-  if (snap.weatherLabel) weatherParts.push(snap.weatherLabel);
-  if (snap.isRainingMeteor) weatherParts.push('当前正发生陨石雨');
+  if (snap.weatherLabel) weatherParts.push(formatWeatherLabel(snap.weatherLabel));
+  if (snap.isRainingMeteor && !weatherParts.includes('流星雨')) {
+    weatherParts.push('当前正发生陨石雨');
+  }
   const weatherTag = weatherParts.length > 0 ? `｜天气：${weatherParts.join('、')}` : '';
 
   lines.push(

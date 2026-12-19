@@ -251,6 +251,8 @@ namespace WispPlanetCrafterBridge.Companion
 
             return new
             {
+                accepted = true,
+                status = "running",
                 started = true,
                 asyncMode,
                 actionId,
@@ -283,7 +285,14 @@ namespace WispPlanetCrafterBridge.Companion
                 Message = _activeTask.Label
             });
 
-            return new { started = true, actionId, followDistance = dist };
+            return new
+            {
+                accepted = true,
+                status = "running",
+                started = true,
+                actionId,
+                followDistance = dist
+            };
         }
 
         public object StartGatherResource(string itemId, int count, float maxDistance, string requestId)
@@ -321,6 +330,8 @@ namespace WispPlanetCrafterBridge.Companion
 
             return new
             {
+                accepted = true,
+                status = "running",
                 started = true,
                 actionId,
                 itemId = resolvedId,
@@ -591,6 +602,7 @@ namespace WispPlanetCrafterBridge.Companion
                             spawnedGo != null ? $"已建造 {group.GetId()}" : "游戏建造调用未返回对象",
                             new
                             {
+                                built = true,
                                 itemId = group.GetId(),
                                 position = Vec3Dto.FromUnity(buildPos),
                                 yawDeg = WorldSnapshotBuilder.NormalizeYaw(yawDeg),
@@ -722,6 +734,7 @@ namespace WispPlanetCrafterBridge.Companion
             RenderTexture? rt = null;
             Texture2D? tex = null;
             var prevActive = RenderTexture.active;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 rt = new RenderTexture(w, h, 24, RenderTextureFormat.ARGB32);
@@ -735,13 +748,16 @@ namespace WispPlanetCrafterBridge.Companion
 
                 var jpg = tex.EncodeToJPG(75);
                 var b64 = Convert.ToBase64String(jpg);
+                sw.Stop();
 
                 return (true, "ok", "ok", new
                 {
+                    ok = true,
                     mimeType = "image/jpeg",
                     base64 = b64,
                     width = w,
                     height = h,
+                    renderMs = (int)sw.ElapsedMilliseconds,
                     mode = thirdPerson ? "third_person" : "first_person",
                     altText = $"{Username} 视角快照 ({w}x{h})"
                 });

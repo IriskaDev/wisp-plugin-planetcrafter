@@ -138,12 +138,21 @@ function parseCatalogEntries(raw: unknown): PcCatalogEntry[] {
           }))
           .filter((r) => r.itemId !== '')
       : undefined;
+    const craftableInRaw = item['craftableIn'];
+    const craftableIn = Array.isArray(craftableInRaw)
+      ? craftableInRaw.filter((c): c is string => typeof c === 'string' && c.trim() !== '')
+      : undefined;
     out.push({
       id,
       displayName,
+      ...(typeof item['kind'] === 'string' ? { kind: item['kind'] } : {}),
       ...(typeof item['category'] === 'string' ? { category: item['category'] } : {}),
       ...(typeof item['description'] === 'string' ? { description: item['description'] } : {}),
       ...(typeof item['unlocked'] === 'boolean' ? { unlocked: item['unlocked'] } : {}),
+      ...(typeof item['allowedToBuild'] === 'boolean'
+        ? { allowedToBuild: item['allowedToBuild'] }
+        : {}),
+      ...(craftableIn !== undefined && craftableIn.length > 0 ? { craftableIn } : {}),
       ...(typeof item['powerDelta'] === 'number' && Number.isFinite(item['powerDelta'])
         ? { powerDelta: item['powerDelta'] }
         : {}),
@@ -827,7 +836,7 @@ export class PcCharacterRuntime {
       const nextText = tf.nextStageLabel
         ? `｜下阶段 ${tf.nextStageLabel}${
             tf.nextStageCompletion !== null && tf.nextStageCompletion !== undefined
-              ? `(${Math.round(tf.nextStageCompletion <= 1 ? tf.nextStageCompletion * 100 : tf.nextStageCompletion)}%)`
+              ? `(${Math.max(0, Math.min(100, Math.round(tf.nextStageCompletion >= 0 && tf.nextStageCompletion <= 1 ? tf.nextStageCompletion * 100 : tf.nextStageCompletion)))}%)`
               : ''
           }`
         : '';

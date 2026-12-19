@@ -98,7 +98,8 @@ namespace WispPlanetCrafterBridge.Game
 
             foreach (var prefix in DenyPrefixes)
             {
-                if (resolved.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+                    resolved.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
                 {
                     return new BuildPolicyResult(false, resolved, $"forbidden_structure_prefix:{prefix}");
                 }
