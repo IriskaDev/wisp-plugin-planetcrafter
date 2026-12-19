@@ -157,9 +157,12 @@ export interface PcWorldSnapshot {
 export interface PcCatalogEntry {
   readonly id: string;
   readonly displayName: string;
+  readonly kind?: string;
   readonly category?: string;
   readonly description?: string;
   readonly unlocked?: boolean;
+  readonly allowedToBuild?: boolean;
+  readonly craftableIn?: readonly string[];
   readonly recipe?: readonly PcInventoryItem[];
   readonly powerDelta?: number;
 }

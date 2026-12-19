@@ -274,7 +274,7 @@ namespace WispPlanetCrafterBridge
                         var radius = p.Value<float?>("radius") ?? 45f;
                         _companions.TryGetValue(entityId, out var comp);
                         var snap = WorldSnapshotBuilder.Build(comp, AllCompanionSources(), radius);
-                        SendResponse(session, ResponseEnvelope.Success(id, snap));
+                        SendResponse(session, ResponseEnvelope.Success(id, new { snapshot = snap }));
                         return;
                     }
                 }
@@ -482,6 +482,7 @@ namespace WispPlanetCrafterBridge
             if (_companions.TryGetValue(entityId, out var existing) && existing != null)
             {
                 existing.UpdateConfig(username, skinIndex, survivalMode);
+                var reuseSnap = WorldSnapshotBuilder.Build(existing, AllCompanionSources(), 45f);
                 existing.PushSnapshotNow();
                 SendResponse(session, ResponseEnvelope.Success(id, new
                 {
@@ -490,7 +491,8 @@ namespace WispPlanetCrafterBridge
                     entityId,
                     username = existing.Username,
                     skinIndex = existing.SkinIndex,
-                    inventoryId = existing.Backpack?.GetId() ?? 0
+                    inventoryId = existing.Backpack?.GetId() ?? 0,
+                    snapshot = reuseSnap
                 }));
                 return;
             }
@@ -529,6 +531,7 @@ namespace WispPlanetCrafterBridge
                     msg => Logger.LogWarning(msg));
 
                 _companions[entityId] = agent;
+                var initialSnap = WorldSnapshotBuilder.Build(agent, AllCompanionSources(), 45f);
                 agent.PushSnapshotNow();
 
                 SendResponse(session, ResponseEnvelope.Success(id, new
@@ -539,7 +542,8 @@ namespace WispPlanetCrafterBridge
                     username,
                     skinIndex,
                     fallbackCapsule = rig.IsFallbackCapsule,
-                    inventoryId = inv?.GetId() ?? 0
+                    inventoryId = inv?.GetId() ?? 0,
+                    snapshot = initialSnap
                 }));
             }
 
