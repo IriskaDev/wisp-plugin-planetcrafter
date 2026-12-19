@@ -1,21 +1,35 @@
 /**
- * `@wisp/plugin-planetcrafter` <-> Unity BepInEx C# 桥接 Mod 协议定义（v1）。
+ * `@wisp/plugin-planetcrafter` <-> Unity BepInEx C# 桥接 Mod 协议定义（Protocol v1.1）。
  *
- * 所有通过本地 WebSocket 传输的 JSON 报文均使用本文件定义的类型契约，
+ * 所有通过本地 WebSocket 传输的 JSON 报文均使用本文件定义的类型契约（camelCase），
  * 对应说明文档：`docs/bridge-protocol.md`。
+ *
+ * v1.1 保持对 v1 全部导出类型与字段的向后兼容，新增字段均为可选。
  */
 
 import type { Json } from '@wisp/plugin-api';
 
 export const PC_BRIDGE_PROTOCOL_VERSION = 1 as const;
+export const PC_BRIDGE_PROTOCOL_SPEC = '1.1' as const;
 
 export const PC_DEFAULT_BRIDGE_HOST = '127.0.0.1';
 export const PC_DEFAULT_BRIDGE_PORT = 29480;
+
+export type PcSurvivalMode = 'assisted' | 'realistic';
+
+export type PcDamageType = 'none' | 'toxic' | 'lightning';
 
 export interface Vec3 {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+}
+
+/** 当前正在执行的异步动作摘要。 */
+export interface PcActiveActionSummary {
+  readonly kind: string;
+  readonly label: string;
+  readonly progress?: string;
 }
 
 /** 伙伴实体体征与姿态快照。 */
@@ -34,8 +48,16 @@ export interface PcVitals {
   readonly inWater: boolean;
   readonly onGround: boolean;
   readonly position: Vec3;
-  /** 偏航角（度或弧度由 Mod 统一，建议 0..360 度，正北=0/正东=90）。 */
+  /** 偏航角（0..360 度，正北=0/正东=90）。 */
   readonly yawDeg: number;
+  /** v1.1: 环境伤害累计（如毒性大气/闪电，常见 0..100）。 */
+  readonly damages?: number;
+  readonly maxDamages?: number;
+  readonly damagesType?: PcDamageType;
+  /** v1.1: 伙伴外观皮肤索引（0..15）。 */
+  readonly skinIndex?: number;
+  /** v1.1: 是否正在自动回舱避险。 */
+  readonly autoShelterActive?: boolean;
 }
 
 /** 行星改造指数与电网状态。 */
@@ -54,6 +76,14 @@ export interface PcTerraformingStats {
   readonly powerConsumed: number;
   /** 是否正处于全基地停电状态。 */
   readonly blackout: boolean;
+  /** v1.1: 下一改造阶段标签。 */
+  readonly nextStageLabel?: string | null;
+  /** v1.1: 下一阶段完成度（0..100 或 0..1，按 Mod 端约定归一化）。 */
+  readonly nextStageCompletion?: number | null;
+  /** v1.1: 净化度指标（若该星球启用）。 */
+  readonly purification?: number | null;
+  /** v1.1: 磁稳指标（若该星球启用）。 */
+  readonly magneticStabilization?: number | null;
 }
 
 export interface PcInventoryItem {
@@ -113,6 +143,55 @@ export interface PcWorldSnapshot {
   readonly nearbyResources: readonly PcNearbyResource[];
   readonly nearbyContainers: readonly PcNearbyContainer[];
   readonly nearbyStructures: readonly PcNearbyStructure[];
+  /** v1.1: 当前天气/天象标签（如 "晴朗" / "沙尘暴" / "流星雨" / "酸雨"）。 */
+  readonly weatherLabel?: string | null;
+  /** v1.1: Mod 端当前正在执行的异步动作摘要。 */
+  readonly activeAction?: PcActiveActionSummary | null;
+}
+
+// ---------------------------------------------------------------------------
+// v1.1 Extended Method Result Types
+// ---------------------------------------------------------------------------
+
+/** 实时游戏目录/蓝图条目（`query_catalog`）。 */
+export interface PcCatalogEntry {
+  readonly id: string;
+  readonly displayName: string;
+  readonly category?: string;
+  readonly description?: string;
+  readonly unlocked?: boolean;
+  readonly recipe?: readonly PcInventoryItem[];
+  readonly powerDelta?: number;
+}
+
+/** `query_catalog` 响应载荷。 */
+export interface PcCatalogResult {
+  readonly query: string;
+  readonly entries: readonly PcCatalogEntry[];
+  readonly source?: string;
+}
+
+/** `capture_vision` 响应载荷。 */
+export interface PcVisionCaptureResult {
+  readonly ok: boolean;
+  readonly mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  readonly base64: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly mode?: 'first_person' | 'third_person';
+  readonly altText?: string;
+  readonly capturedAtMs?: number;
+}
+
+/** `use_item` 动作类别。 */
+export type PcUseAction = 'consume' | 'pet' | 'emote';
+
+/** `build_structure` 载荷。 */
+export interface PcBuildStructureParams {
+  readonly itemId: string;
+  readonly position?: Vec3;
+  readonly yawDeg?: number;
+  readonly snapToFoundation?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -150,6 +229,7 @@ export type PcBridgeWireMessage =
   | PcBridgeResponseEnvelope
   | PcBridgeEventEnvelope;
 
+/** Protocol v1.1 全部 15 个桥接方法。 */
 export type PcBridgeMethod =
   | 'hello'
   | 'spawn_companion'
@@ -161,8 +241,13 @@ export type PcBridgeMethod =
   | 'gather_resource'
   | 'transfer_storage'
   | 'craft_item'
+  | 'build_structure'
+  | 'use_item'
+  | 'query_catalog'
+  | 'capture_vision'
   | 'stop_action';
 
+/** Protocol v1.1 全部 7 个服务端推送事件。 */
 export type PcBridgeEventName =
   | 'snapshot'
   | 'chat'
@@ -175,6 +260,40 @@ export type PcBridgeEventName =
 export interface PcIncomingChatPayload {
   readonly senderName: string;
   readonly isHost: boolean;
+  readonly isCompanion?: boolean;
   readonly text: string;
   readonly sentAtMs: number;
+}
+
+export interface PcVitalsAlertPayload {
+  readonly kind: string;
+  readonly message: string;
+  readonly autoShelter?: boolean;
+}
+
+export interface PcActionProgressPayload {
+  readonly method: string;
+  readonly actionId?: string;
+  readonly status: string;
+  readonly message: string;
+  readonly progress?: string;
+}
+
+export interface PcActionDonePayload {
+  readonly method: string;
+  readonly actionId?: string;
+  readonly ok: boolean;
+  readonly reason?: string;
+  readonly summary?: string;
+  readonly pickedUp?: number;
+  readonly itemId?: string;
+  readonly built?: boolean;
+}
+
+export interface PcCompanionDiedPayload {
+  readonly reason: string;
+}
+
+export interface PcHostClosingPayload {
+  readonly reason: string;
 }

@@ -1,5 +1,5 @@
 /**
- * `pc-world-view` 纯只读视野渲染器。
+ * `pc-world-view` 纯只读视野渲染器（Protocol v1.1）。
  *
  * 将 BepInEx Mod 推送的 `PcWorldSnapshot` 转为自然、精炼、确定性的中文状态上下文，
  * 供主循环每轮直接阅读，对齐 `wisp-plugin-minecraft` 的 `mc-world-view` 风格。
@@ -19,6 +19,12 @@ export function formatPcBearingCn(from: Vec3, to: Vec3): string {
 function fmtPct(cur: number, max: number): string {
   const safeMax = max > 0 ? max : 100;
   return `${Math.round(cur)}/${Math.round(safeMax)}`;
+}
+
+function formatCompletionPct(val: number): string {
+  if (!Number.isFinite(val)) return '';
+  const pct = val <= 1 && val >= 0 ? val * 100 : val;
+  return `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
 }
 
 export interface PcWorldViewInput {
@@ -47,8 +53,21 @@ export function renderPcWorldView(input: PcWorldViewInput): string {
     : v.inWater
       ? '户外水中'
       : '户外荒原';
+
+  const dmgTypeTag =
+    v.damagesType === 'toxic'
+      ? '·毒性'
+      : v.damagesType === 'lightning'
+        ? '·雷电'
+        : '';
+  const dmgText =
+    v.damages !== undefined
+      ? `｜环境伤害 ${fmtPct(v.damages, v.maxDamages ?? 100)}${dmgTypeTag}`
+      : '';
+  const shelterTag = v.autoShelterActive === true ? '｜正在自动回舱避险' : '';
+
   lines.push(
-    `- 自身体征：氧气 ${fmtPct(v.oxygen, v.maxOxygen)}｜水分 ${fmtPct(v.thirst, v.maxThirst)}｜生命 ${fmtPct(v.health, v.maxHealth)}｜所处环境：${envLabel}｜坐标 ${posText}`,
+    `- 自身体征：氧气 ${fmtPct(v.oxygen, v.maxOxygen)}｜水分 ${fmtPct(v.thirst, v.maxThirst)}｜生命 ${fmtPct(v.health, v.maxHealth)}${dmgText}${shelterTag}｜所处环境：${envLabel}｜坐标 ${posText}`,
   );
 
   const tf = snap.terraforming;
@@ -56,10 +75,27 @@ export function renderPcWorldView(input: PcWorldViewInput): string {
   const powerState = tf.blackout || netPower < 0
     ? `电力不足（缺口 ${Math.abs(netPower)}，基地停电中）`
     : `供电充足（富余 +${netPower}）`;
-  const meteorTag = snap.isRainingMeteor ? '｜当前正发生陨石雨' : '';
+  const nextStageTag =
+    tf.nextStageLabel
+      ? `｜下阶段：${tf.nextStageLabel}${
+          tf.nextStageCompletion !== null && tf.nextStageCompletion !== undefined
+            ? `(${formatCompletionPct(tf.nextStageCompletion)})`
+            : ''
+        }`
+      : '';
+  const weatherParts: string[] = [];
+  if (snap.weatherLabel) weatherParts.push(snap.weatherLabel);
+  if (snap.isRainingMeteor) weatherParts.push('当前正发生陨石雨');
+  const weatherTag = weatherParts.length > 0 ? `｜天气：${weatherParts.join('、')}` : '';
+
   lines.push(
-    `- 行星改造与电网：存档「${snap.saveName}」(${snap.planetId})｜阶段：${tf.stageLabel}｜Ti ${tf.ti.toLocaleString('en-US')}｜${powerState}${meteorTag}`,
+    `- 行星改造与电网：存档「${snap.saveName}」(${snap.planetId})｜阶段：${tf.stageLabel}${nextStageTag}｜Ti ${tf.ti.toLocaleString('en-US')}｜${powerState}${weatherTag}`,
   );
+
+  if (snap.activeAction) {
+    const progressText = snap.activeAction.progress ? `（${snap.activeAction.progress}）` : '';
+    lines.push(`- 当前动作：${snap.activeAction.label}${progressText}`);
+  }
 
   if (input.reflexSummaryLine) {
     lines.push(input.reflexSummaryLine);
@@ -93,9 +129,27 @@ export function renderPcWorldView(input: PcWorldViewInput): string {
   if (snap.nearbyContainers.length > 0) {
     const boxText = snap.nearbyContainers
       .slice(0, 6)
-      .map((c) => `${c.label}[${c.usedSlots}/${c.totalSlots}](${formatPcBearingCn(v.position, c.position)}约${Math.round(c.distance)}m)`)
+      .map((c) => {
+        const base = `${c.label}[${c.usedSlots}/${c.totalSlots}](${formatPcBearingCn(v.position, c.position)}约${Math.round(c.distance)}m)`;
+        if (c.previewItems && c.previewItems.length > 0) {
+          const preview = c.previewItems
+            .slice(0, 3)
+            .map((it) => `${it.displayName}×${it.count}`)
+            .join('/');
+          return `${base}<${preview}>`;
+        }
+        return base;
+      })
       .join('、');
     lines.push(`- 附近储物箱/柜：${boxText}`);
+  }
+
+  if (snap.nearbyStructures.length > 0) {
+    const strText = snap.nearbyStructures
+      .slice(0, 6)
+      .map((s) => `${s.label}(${formatPcBearingCn(v.position, s.position)}约${Math.round(s.distance)}m)`)
+      .join('、');
+    lines.push(`- 附近建筑/设施：${strText}`);
   }
 
   const invCount = snap.backpack.reduce((sum, item) => sum + item.count, 0);

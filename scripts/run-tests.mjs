@@ -135,6 +135,10 @@ const SUITES = [
   // ---- 离线层（不依赖真实 Planet Crafter 进程或 BepInEx Mod）----
   { id: 'B0', layer: 'offline', script: 'scripts/check-boundaries.mjs', title: '6 项架构边界、类型纪律、建造安全护栏与测试登记校验' },
   { id: 'PC1', layer: 'offline', script: 'tests/pc-plugin-smoke.mjs', title: 'Planet Crafter 插件离线冒烟：握手、工具挂载、世界视图、急停与离场卸载' },
+  { id: 'PC2', layer: 'offline', script: 'tests/pc-build-safety.mjs', title: '户外建造白名单与禁建房/无拆除硬护栏校验' },
+  { id: 'PC3', layer: 'offline', script: 'tests/pc-async-actions-and-reflex.mjs', title: '非阻塞移动/采矿、4 指标生存反射、急停与 assisted/realistic 死亡语义' },
+  { id: 'PC4', layer: 'offline', script: 'tests/pc-play-api-and-vision.mjs', title: 'Play API 状态槽/动作日志/笔记、原生真视觉 attachImages 与动态目录搜索' },
+  { id: 'PC5', layer: 'offline', script: 'tests/pc-multi-companion.mjs', title: '双伙伴同局并发接入、聊天防回声与单伙伴离局隔离' },
 
   // ---- 实机层（串行直连本地 ws://127.0.0.1:29480/wisp-pc-bridge）----
   // 后续实机联调脚本将按 L1/L2/... 登记于此。

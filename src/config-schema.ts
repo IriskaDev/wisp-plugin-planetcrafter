@@ -1,10 +1,11 @@
 /**
- * `@wisp/plugin-planetcrafter` 插件配置（受限 JSON Schema 与解析逻辑）。
+ * `@wisp/plugin-planetcrafter` 插件配置与实体级配置（受限 JSON Schema 与解析逻辑）。
  *
- * 严格遵循 `@wisp/plugin-api` `compileSchema` 受限子集。
+ * 严格遵循 `@wisp/plugin-api` `compileSchema` 受限子集（绝不使用 `pattern`）。
  */
 
 import type { JsonSchema } from '@wisp/plugin-api';
+import type { PcSurvivalMode } from './connection/bridge-protocol.js';
 import type { PcBridgeTransportFactory } from './connection/bridge-session.js';
 
 export const DEFAULT_PC_VIEW_DISTANCE = 64;
@@ -14,6 +15,11 @@ export const DEFAULT_PC_BRIDGE_HEARTBEAT_MS = 2000;
 export const DEFAULT_PC_LOW_OXYGEN_THRESHOLD = 35;
 export const DEFAULT_PC_LOW_THIRST_THRESHOLD = 30;
 export const DEFAULT_PC_LOW_HEALTH_THRESHOLD = 35;
+export const DEFAULT_PC_ENV_DAMAGE_THRESHOLD = 40;
+export const DEFAULT_PC_VISION_ENABLED = true;
+export const DEFAULT_PC_SURVIVAL_MODE: PcSurvivalMode = 'assisted';
+export const DEFAULT_PC_BUILD_GUARDRAIL_STRICT = true;
+export const DEFAULT_PC_DEFAULT_SKIN_INDEX = 0;
 
 /** 可序列化的插件 JSON 配置项（与 `dist/config-schema.json` 一一对应）。 */
 export interface PcPluginJsonConfig {
@@ -33,6 +39,14 @@ export interface PcPluginJsonConfig {
   readonly lowHealthThreshold?: number;
   /** 可选自主活动半径围栏（米，0 表示不限制，0–1000，默认 0）。 */
   readonly autonomyRadiusMeters?: number;
+  /** 是否挂载多模态视觉拍照工具 `pc_vision_look`（默认 true）。 */
+  readonly visionEnabled?: boolean;
+  /** 默认生存模式：`assisted`（协助/自动避险且死亡不强制掉线）或 `realistic`（拟真/死亡解绑）。 */
+  readonly survivalMode?: PcSurvivalMode;
+  /** 是否启用严格建造安全护栏（默认 true，禁止房屋/居住舱壳体）。 */
+  readonly buildGuardrailStrict?: boolean;
+  /** 默认宇航员皮肤索引（0–15，默认 0）。 */
+  readonly defaultSkinIndex?: number;
 }
 
 /** 运行时完整配置（支持测试或自定义宿主注入 `transportFactory`）。 */
@@ -51,6 +65,10 @@ export interface ResolvedPcPluginConfig {
   readonly lowThirstThreshold: number;
   readonly lowHealthThreshold: number;
   readonly autonomyRadiusMeters: number;
+  readonly visionEnabled: boolean;
+  readonly survivalMode: PcSurvivalMode;
+  readonly buildGuardrailStrict: boolean;
+  readonly defaultSkinIndex: number;
   readonly transportFactory?: PcBridgeTransportFactory;
   readonly now: () => number;
   readonly onIsolatedError?: (entityId: string, err: unknown, context: string) => void;
@@ -116,6 +134,49 @@ export const PC_PLUGIN_CONFIG_SCHEMA: JsonSchema = {
       default: 0,
       description: '自主活动半径围栏（米，0 表示不限制）',
     },
+    visionEnabled: {
+      type: 'boolean',
+      default: DEFAULT_PC_VISION_ENABLED,
+      description: '是否启用游戏内视觉抓拍工具 pc_vision_look',
+    },
+    survivalMode: {
+      type: 'string',
+      enum: ['assisted', 'realistic'],
+      default: DEFAULT_PC_SURVIVAL_MODE,
+      description: '生存模式：assisted（协助/保留会话）或 realistic（拟真/死亡解绑）',
+    },
+    buildGuardrailStrict: {
+      type: 'boolean',
+      default: DEFAULT_PC_BUILD_GUARDRAIL_STRICT,
+      description: '是否强制拦截居住舱/房屋壳体等非白名单建造请求',
+    },
+    defaultSkinIndex: {
+      type: 'integer',
+      minimum: 0,
+      maximum: 15,
+      default: DEFAULT_PC_DEFAULT_SKIN_INDEX,
+      description: '默认宇航员外观皮肤索引（0–15）',
+    },
+  },
+  additionalProperties: false,
+};
+
+/** 实体级游玩配置静态 Schema（供桌面端按伙伴配置外观与生存模式）。 */
+export const PC_ENTITY_CONFIG_SCHEMA: JsonSchema = {
+  type: 'object',
+  title: 'Planet Crafter 伙伴个体配置',
+  properties: {
+    skinIndex: {
+      type: 'integer',
+      minimum: 0,
+      maximum: 15,
+      description: '宇航员外观皮肤索引（0–15，省略则沿用插件默认值）',
+    },
+    survivalMode: {
+      type: 'string',
+      enum: ['assisted', 'realistic'],
+      description: '个体生存模式（assisted 协助避险 / realistic 拟真死亡解绑）',
+    },
   },
   additionalProperties: false,
 };
@@ -130,6 +191,13 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
   return n;
 }
 
+export function resolvePcSurvivalMode(
+  val: unknown,
+  fallback: PcSurvivalMode = DEFAULT_PC_SURVIVAL_MODE,
+): PcSurvivalMode {
+  return val === 'realistic' || val === 'assisted' ? val : fallback;
+}
+
 export function resolvePcPluginConfig(raw?: PcPluginConfig): ResolvedPcPluginConfig {
   const cfg = raw ?? {};
   return {
@@ -141,6 +209,13 @@ export function resolvePcPluginConfig(raw?: PcPluginConfig): ResolvedPcPluginCon
     lowThirstThreshold: clampInt(cfg.lowThirstThreshold, DEFAULT_PC_LOW_THIRST_THRESHOLD, 5, 80),
     lowHealthThreshold: clampInt(cfg.lowHealthThreshold, DEFAULT_PC_LOW_HEALTH_THRESHOLD, 5, 80),
     autonomyRadiusMeters: clampInt(cfg.autonomyRadiusMeters, 0, 0, 1000),
+    visionEnabled: typeof cfg.visionEnabled === 'boolean' ? cfg.visionEnabled : DEFAULT_PC_VISION_ENABLED,
+    survivalMode: resolvePcSurvivalMode(cfg.survivalMode, DEFAULT_PC_SURVIVAL_MODE),
+    buildGuardrailStrict:
+      typeof cfg.buildGuardrailStrict === 'boolean'
+        ? cfg.buildGuardrailStrict
+        : DEFAULT_PC_BUILD_GUARDRAIL_STRICT,
+    defaultSkinIndex: clampInt(cfg.defaultSkinIndex, DEFAULT_PC_DEFAULT_SKIN_INDEX, 0, 15),
     ...(cfg.transportFactory !== undefined ? { transportFactory: cfg.transportFactory } : {}),
     now: typeof cfg.now === 'function' ? cfg.now : () => Date.now(),
     ...(cfg.onIsolatedError !== undefined ? { onIsolatedError: cfg.onIsolatedError } : {}),
