@@ -1,0 +1,10 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.local-data/
+tmp/
+mod/bin/
+mod/obj/
+mod/.local/
+*.user
+BepInEx/

@@ -1,0 +1,55 @@
+{
+  "name": "@wisp/plugin-planetcrafter",
+  "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/IriskaDev/wisp-plugin-planetcrafter.git"
+  },
+  "description": "wisp 的 The Planet Crafter 同进程 Cordis 插件（经本地 BepInEx 桥接 Mod 接入）",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md",
+    "docs"
+  ],
+  "engines": {
+    "node": ">=24.0.0",
+    "wisp": "^0.2.0"
+  },
+  "wisp": {
+    "pluginId": "wisp-plugin-planetcrafter",
+    "displayName": "Planet Crafter 适配器",
+    "category": "game",
+    "configSchema": "./dist/config-schema.json"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/copy-plugin-assets.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/pc-plugin-smoke.mjs",
+    "test:offline": "node tests/pc-plugin-smoke.mjs",
+    "check:boundaries": "node scripts/check-boundaries.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@wisp/play-api": "^0.2.0",
+    "@wisp/plugin-api": "^0.2.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.1.0",
+    "@types/node": "^22.10.2",
+    "@wisp/play-api": "file:../wisp/packages/play-api",
+    "@wisp/plugin-api": "file:../wisp/packages/plugin-api",
+    "typescript": "^5.9.3"
+  }
+}
