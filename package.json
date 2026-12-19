@@ -35,9 +35,13 @@
   "scripts": {
     "build": "tsc && node scripts/copy-plugin-assets.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node tests/pc-plugin-smoke.mjs",
-    "test:offline": "node tests/pc-plugin-smoke.mjs",
-    "check:boundaries": "node scripts/check-boundaries.mjs"
+    "test": "node scripts/run-tests.mjs --layer=offline",
+    "test:offline": "node scripts/run-tests.mjs --layer=offline",
+    "test:live": "node scripts/run-tests.mjs --layer=live",
+    "test:all": "node scripts/run-tests.mjs --layer=all",
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "mod:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-mod.ps1",
+    "mod:deploy": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-mod.ps1 -Deploy"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0",

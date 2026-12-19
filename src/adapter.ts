@@ -1,7 +1,8 @@
 /**
  * `PcGameAdapter`：`@wisp/play-api` `GameAdapter` 的 The Planet Crafter 同进程 Cordis 实现。
  *
- * 对标 `wisp-plugin-minecraft/src/adapter.ts`，经本地 BepInEx 桥接 Mod（WebSocket :29480）接入。
+ * 对标 `wisp-plugin-minecraft/src/adapter.ts`，经本地 BepInEx 桥接 Mod（WebSocket :29480）接入，
+ * 并全量联动 `ctx.play` 的 `reportState` / `clearState` / `recordAction` / `clearActionLog` / `worldNotes`。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -18,13 +19,20 @@ import type {
   GamePlaybookProvider,
   GameUsernameCheck,
   JoinBodyResult,
+  PlayWorldNoteEntry,
+  PlayWorldNoteQueryFilter,
 } from '@wisp/play-api';
 import {
+  PC_ENTITY_CONFIG_SCHEMA,
   resolvePcPluginConfig,
+  resolvePcSurvivalMode,
   type PcPluginConfig,
   type ResolvedPcPluginConfig,
 } from './config-schema.js';
-import { PC_DEFAULT_BRIDGE_PORT } from './connection/bridge-protocol.js';
+import {
+  PC_DEFAULT_BRIDGE_PORT,
+  type PcSurvivalMode,
+} from './connection/bridge-protocol.js';
 import {
   makeWebSocketTransportFactory,
   PcBridgeSession,
@@ -34,7 +42,11 @@ import {
 import { createPcPlaybookProvider } from './playbook.js';
 import {
   PcCharacterRuntime,
+  type PcActionRecord,
   type PcCharacterObservation,
+  type PcLiveStateReport,
+  type PcWorldNotesBridge,
+  type PcWorldNoteUpsertInput,
 } from './runtime/character-runtime.js';
 import { registerPcEntityTools } from './tools.js';
 
@@ -92,6 +104,12 @@ const COMPILED_IDENTITY_SCHEMA = (() => {
   return res.compiled;
 })();
 
+const COMPILED_ENTITY_CONFIG_SCHEMA = (() => {
+  const res = compileSchema(PC_ENTITY_CONFIG_SCHEMA);
+  if (!res.ok) throw new Error(`PC_ENTITY_CONFIG_SCHEMA invalid: ${res.message}`);
+  return res.compiled;
+})();
+
 interface ActiveEntityBinding {
   readonly entityId: string;
   readonly bodyId: string;
@@ -103,16 +121,42 @@ interface ActiveEntityBinding {
 
 type BodyLostListener = (entityId: string, kind: 'lost' | 'died', detail: string) => void;
 
+function parseEntitySpawnPreferences(
+  rawEntityConfig: Json | undefined,
+  defaults: ResolvedPcPluginConfig,
+): { readonly skinIndex: number; readonly survivalMode: PcSurvivalMode } {
+  let skinIndex = defaults.defaultSkinIndex;
+  let survivalMode: PcSurvivalMode = defaults.survivalMode;
+  if (
+    rawEntityConfig !== undefined &&
+    rawEntityConfig !== null &&
+    typeof rawEntityConfig === 'object' &&
+    !Array.isArray(rawEntityConfig)
+  ) {
+    const diags = validateValue(COMPILED_ENTITY_CONFIG_SCHEMA, rawEntityConfig);
+    if (diags.length === 0) {
+      const rec = rawEntityConfig as Record<string, Json>;
+      const rawSkin = rec['skinIndex'];
+      if (typeof rawSkin === 'number' && Number.isInteger(rawSkin) && rawSkin >= 0 && rawSkin <= 15) {
+        skinIndex = rawSkin;
+      }
+      survivalMode = resolvePcSurvivalMode(rec['survivalMode'], defaults.survivalMode);
+    }
+  }
+  return { skinIndex, survivalMode };
+}
+
 export class PcGameAdapter implements GameAdapter {
   readonly gameId = 'planetcrafter';
   readonly pluginId = 'wisp-plugin-planetcrafter';
   readonly displayName = 'Planet Crafter';
   readonly addressSchema: JsonSchema = PC_ADDRESS_SCHEMA;
   readonly identitySchema: JsonSchema = PC_IDENTITY_SCHEMA;
+  readonly entityConfigSchema: JsonSchema = PC_ENTITY_CONFIG_SCHEMA;
   readonly identityUsernameOnly = true;
   readonly usernameRuleHint = PC_USERNAME_RULE_HINT;
   readonly speechChannel = { channel: 'planetcrafter', toolName: 'pc_say' } as const;
-  readonly playbook: GamePlaybookProvider = createPcPlaybookProvider();
+  readonly playbook: GamePlaybookProvider;
 
   readonly #ctx: Context;
   readonly #config: ResolvedPcPluginConfig;
@@ -130,6 +174,7 @@ export class PcGameAdapter implements GameAdapter {
     this.#config = resolvePcPluginConfig(rawConfig);
     this.#transportFactory =
       this.#config.transportFactory ?? makeWebSocketTransportFactory();
+    this.playbook = createPcPlaybookProvider((entityId) => this.getRuntime(entityId));
   }
 
   validateUsername(username: string): GameUsernameCheck {
@@ -190,6 +235,8 @@ export class PcGameAdapter implements GameAdapter {
       return { ok: false, reason: 'identity-invalid', detail: nameCheck.reason };
     }
 
+    const prefs = parseEntitySpawnPreferences(input.entityConfig, this.#config);
+
     while (this.#bindings.has(scope.entityId) || this.#teardownPromises.has(scope.entityId)) {
       if (this.#bindings.has(scope.entityId)) {
         await this.#teardownBinding(scope.entityId, null);
@@ -205,6 +252,8 @@ export class PcGameAdapter implements GameAdapter {
       address: parsedAddr.value,
       requestTimeoutMs: this.#config.actionTimeoutMs,
       transportFactory: this.#transportFactory,
+      skinIndex: prefs.skinIndex,
+      survivalMode: prefs.survivalMode,
       onIsolatedError: (err, context) => {
         this.#config.onIsolatedError?.(scope.entityId, err, context);
       },
@@ -226,12 +275,17 @@ export class PcGameAdapter implements GameAdapter {
     }
 
     const bodyId = `pc-${scope.entityId}-${randomUUID().slice(0, 8)}`;
+    const worldNotes = this.#createWorldNotesBridge(scope.entityId, bodyId);
     const runtime = new PcCharacterRuntime({
       entityId: scope.entityId,
       username,
       session,
       config: this.#config,
+      survivalMode: prefs.survivalMode,
+      worldNotes,
       onObservation: (obs) => this.#forwardObservation(scope, obs),
+      onStateReport: (report) => this.#publishLiveState(scope.entityId, bodyId, report),
+      onActionRecord: (entry) => this.#recordAction(scope.entityId, bodyId, entry),
       onBodyLost: (kind, detail) => {
         if (this.#bindings.get(scope.entityId)?.bodyId === bodyId) {
           void this.#teardownBinding(scope.entityId, { kind, detail });
@@ -239,7 +293,9 @@ export class PcGameAdapter implements GameAdapter {
       },
     });
 
-    const disposeTools = registerPcEntityTools(scope, runtime);
+    const disposeTools = registerPcEntityTools(scope, runtime, {
+      visionEnabled: this.#config.visionEnabled,
+    });
     let disposeScopeEffect: (() => Promise<void> | void) | null = null;
     if (typeof scope.ctx.effect === 'function') {
       try {
@@ -264,6 +320,19 @@ export class PcGameAdapter implements GameAdapter {
       disposeTools,
       disposeScopeEffect,
     });
+
+    if (session.latestSnapshot !== null) {
+      this.#publishLiveState(scope.entityId, bodyId, {
+        activity: null,
+        slots: [
+          {
+            slotId: 'vitals',
+            title: '宇航员体征',
+            text: `氧气 ${Math.round(session.latestSnapshot.vitals.oxygen)}/${Math.round(session.latestSnapshot.vitals.maxOxygen)}｜水分 ${Math.round(session.latestSnapshot.vitals.thirst)}/${Math.round(session.latestSnapshot.vitals.maxThirst)}｜生命 ${Math.round(session.latestSnapshot.vitals.health)}/${Math.round(session.latestSnapshot.vitals.maxHealth)}`,
+          },
+        ],
+      });
+    }
 
     return { ok: true, bodyId };
   }
@@ -311,6 +380,146 @@ export class PcGameAdapter implements GameAdapter {
     this.#bodyLostListeners.clear();
   }
 
+  #createWorldNotesBridge(entityId: string, bodyId: string): PcWorldNotesBridge {
+    const isActiveBinding = (): boolean =>
+      !this.#disposed && this.#bindings.get(entityId)?.bodyId === bodyId;
+
+    const hasNotes =
+      typeof this.#ctx.play?.upsertWorldNote === 'function' ||
+      typeof this.#ctx.play?.queryWorldNotes === 'function' ||
+      typeof this.#ctx.play?.removeWorldNote === 'function';
+
+    const fallbackEntry = (input: PcWorldNoteUpsertInput): PlayWorldNoteEntry => {
+      const nowMs = this.#config.now();
+      return {
+        key: input.key,
+        value: input.value,
+        updatedAt: new Date(nowMs).toISOString(),
+        updatedAtMs: nowMs,
+        ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+        ...(input.tags !== undefined ? { tags: input.tags } : {}),
+      };
+    };
+
+    return {
+      isAvailable: hasNotes,
+
+      upsert: async (input: PcWorldNoteUpsertInput): Promise<PlayWorldNoteEntry> => {
+        if (!isActiveBinding() || typeof this.#ctx.play?.upsertWorldNote !== 'function') {
+          return fallbackEntry(input);
+        }
+        return await this.#ctx.play.upsertWorldNote({
+          entityId,
+          pluginId: this.pluginId,
+          bodyId,
+          key: input.key,
+          value: input.value,
+          ...(input.pinned !== undefined ? { pinned: input.pinned } : {}),
+          ...(input.tags !== undefined ? { tags: input.tags } : {}),
+        });
+      },
+
+      query: async (filter?: PlayWorldNoteQueryFilter): Promise<readonly PlayWorldNoteEntry[]> => {
+        if (!isActiveBinding() || typeof this.#ctx.play?.queryWorldNotes !== 'function') {
+          return [];
+        }
+        const res = await this.#ctx.play.queryWorldNotes({
+          entityId,
+          pluginId: this.pluginId,
+          bodyId,
+          ...(filter !== undefined ? { filter } : {}),
+        });
+        return Array.isArray(res) ? res : [];
+      },
+
+      remove: async (key: string): Promise<boolean> => {
+        if (!isActiveBinding() || typeof this.#ctx.play?.removeWorldNote !== 'function') {
+          return false;
+        }
+        return (
+          (await this.#ctx.play.removeWorldNote({
+            entityId,
+            pluginId: this.pluginId,
+            bodyId,
+            key,
+          })) === true
+        );
+      },
+    };
+  }
+
+  #publishLiveState(entityId: string, bodyId: string, report: PcLiveStateReport): void {
+    const binding = this.#bindings.get(entityId);
+    if (binding === undefined || binding.bodyId !== bodyId) return;
+    const play = this.#ctx.play;
+    if (typeof play?.reportState !== 'function') return;
+    try {
+      play.reportState({
+        entityId,
+        pluginId: this.pluginId,
+        bodyId,
+        activity: report.activity,
+        slots: report.slots,
+        ...(report.workingNotes !== undefined ? { workingNotes: report.workingNotes } : {}),
+      });
+    } catch (err) {
+      const code =
+        err !== null && typeof err === 'object' ? Reflect.get(err, 'code') : undefined;
+      if (code !== 'STATE_BODY_UNKNOWN') {
+        this.#config.onIsolatedError?.(entityId, err, 'play:reportState');
+      }
+    }
+  }
+
+  #clearLiveState(entityId: string, bodyId: string): void {
+    const play = this.#ctx.play;
+    if (typeof play?.clearState !== 'function') return;
+    try {
+      play.clearState({ entityId, pluginId: this.pluginId, bodyId });
+    } catch (err) {
+      this.#config.onIsolatedError?.(entityId, err, 'play:clearState');
+    }
+  }
+
+  #recordAction(entityId: string, bodyId: string, entry: PcActionRecord): void {
+    const binding = this.#bindings.get(entityId);
+    if (binding === undefined || binding.bodyId !== bodyId) return;
+    const play = this.#ctx.play;
+    if (typeof play?.recordAction !== 'function') return;
+    try {
+      play.recordAction({
+        entityId,
+        pluginId: this.pluginId,
+        bodyId,
+        activityName: entry.activityName,
+        kind: entry.kind,
+        summary: entry.summary,
+        ...(entry.collapseKey !== undefined ? { collapseKey: entry.collapseKey } : {}),
+        ...(entry.errorSignature !== undefined ? { errorSignature: entry.errorSignature } : {}),
+        ...(entry.count !== undefined ? { count: entry.count } : {}),
+        ...(entry.outcome !== undefined ? { outcome: entry.outcome } : {}),
+        ...(entry.salience !== undefined ? { salience: entry.salience } : {}),
+        ...(entry.occurredAtMs !== undefined ? { occurredAtMs: entry.occurredAtMs } : {}),
+      });
+    } catch (err) {
+      const code =
+        err !== null && typeof err === 'object' ? Reflect.get(err, 'code') : undefined;
+      if (code !== 'ACTION_BODY_UNKNOWN') {
+        this.#config.onIsolatedError?.(entityId, err, 'play:recordAction');
+      }
+    }
+  }
+
+  #clearActionLog(entityId: string, bodyId: string): void {
+    const play = this.#ctx.play;
+    if (typeof play?.clearActionLog !== 'function') return;
+    try {
+      play.clearActionLog({ entityId, pluginId: this.pluginId, bodyId });
+    } catch (err) {
+      this.#config.onIsolatedError?.(entityId, err, 'play:clearActionLog');
+    }
+  }
+
   async #teardownBinding(
     entityId: string,
     lostReport: { readonly kind: 'lost' | 'died'; readonly detail: string } | null,
@@ -336,6 +545,8 @@ export class PcGameAdapter implements GameAdapter {
       } catch {
         /* ignore */
       }
+      this.#clearLiveState(entityId, binding.bodyId);
+      this.#clearActionLog(entityId, binding.bodyId);
       await binding.runtime.dispose(lostReport?.detail ?? 'leave').catch(() => {});
 
       if (lostReport !== null && !this.#disposed) {
