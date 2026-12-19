@@ -1,16 +1,47 @@
-# BepInEx C# 桥接 Mod 开发目录（`mod/`）
+# BepInEx C# 桥接 Mod（`WispPlanetCrafterBridge`）
 
-本目录预留给 **The Planet Crafter 游戏内 BepInEx C# 插件工程**（`.csproj` + Harmony Patches + 本地 WebSocket Server）。
+本目录包含 **The Planet Crafter**（Unity `6000.3.27f2` / Mono / `netstandard2.1`）的 **BepInEx 5.4.23.5** C# 桥接插件工程，实现冻结的 **Protocol v1.1** 本地 WebSocket 服务（`ws://127.0.0.1:29480/wisp-pc-bridge`）。
 
-## 游戏下载完成后第一步要确认的 5 件事
+## 运行环境（已验证）
 
-游戏下载完毕后，先只读检查游戏安装目录与 `The Planet Crafter_Data/Managed/Assembly-CSharp.dll`，确认以下信息即可动手写第一版 C# Mod：
+- **游戏版本运行时**：Unity `6000.3.27f2`，MonoBleedingEdge（`Managed/Assembly-CSharp.dll`）
+- **Mod 框架**：BepInEx `5.4.23.5`（已安装于 `D:\SteamLibrary\steamapps\common\The Planet Crafter`）
+- **目标框架**：`netstandard2.1`（零 NuGet 依赖，直接引用 `BepInEx/core` 与 `Planet Crafter_Data/Managed`）
 
-1. **运行时类型**：确认是 `Mono` 还是 `IL2CPP`（有 `Managed/Assembly-CSharp.dll` 即为 Mono，直接用 BepInEx 5.x 最稳）。
-2. **Unity 版本**：决定 `net472` / `netstandard2.1` 目标框架与本地 `System.Net.WebSockets` / `HttpListener` 可用性。
-3. **联机玩家视觉表现**：找到原版联机他人玩家实体使用的 Prefab / 宇航服动画控制器，用来复用生成吉米奈与 DeepSeek 的可见角色模型。
-4. **感知类反射与 API**：核对游戏内置的：
-   - 玩家位置与体征管理器
-   - 改造指数（`WorldUnitsHandler`：O2 / Heat / Pressure / Biomass / Ti）与电网读数
-   - 地表可拾取矿石与可建储物箱（`InventoryAssociated` / `WorldObject`）组件类名
-5. **聊天通道挂钩**：确定原版多人联机聊天框 UI 组件，让 Mod 能把玩家说的话推给 Wisp、并把伙伴 `pc_say` 的话显示在游戏聊天记录和头顶气泡里。
+## 目录结构
+
+| 文件 | 职责 |
+|---|---|
+| `WispPlanetCrafterBridge.csproj` | SDK 风格 C# 项目（`LangVersion 10.0`、`AllowUnsafeBlocks=false`） |
+| `src/Plugin.cs` | BepInEx 插件入口、配置、Harmony 补丁、主线程派发器与 15 个方法路由 |
+| `src/Protocol/BridgeMessages.cs` | Protocol v1.1 camelCase DTO 与 Envelope |
+| `src/Net/LocalWebSocketServer.cs` | 零依赖 RFC 6455 多客户端 WebSocket 服务端 |
+| `src/Game/CatalogAndBuildPolicy.cs` | 动态 `GroupsHandler` 目录搜索、中英文别名与户外建造安全护栏 |
+| `src/Game/CompanionStore.cs` | 伙伴背包 ID / 皮肤持久化（`BepInEx/config/WispPlanetCrafterBridge.companions.json`） |
+| `src/Game/ResourceLeaseTable.cs` | 30s TTL 资源采集互斥租约 |
+| `src/Game/WorldSnapshotBuilder.cs` | 房主/伙伴体征、改造指数、电网、天气、资源/容器/建筑快照构建 |
+| `src/Game/ChatBridge.cs` | 双向聊天挂钩（Harmony 拦截 `ReceiveChatMessageClientRpc`，反射注入 `UiWindowChat.OnTextReceived`） |
+| `src/Companion/CompanionAvatarFactory.cs` | 安全克隆房主宇航服模型、剥离网络/输入脚本、头顶 3D 气泡与离线视觉相机（含胶囊回退） |
+| `src/Companion/CompanionAgent.cs` | 伙伴 AI 导航、自动开门、异步采集/移动、储物/合成/建造/消耗品/动作、视觉抓帧、P1 生存避险 |
+
+## 构建与部署
+
+```powershell
+# 仅构建 Release
+powershell -ExecutionPolicy Bypass -File scripts/build-mod.ps1
+
+# 构建并部署到游戏 BepInEx/plugins 目录
+powershell -ExecutionPolicy Bypass -File scripts/build-mod.ps1 -Deploy
+
+# 指定其他游戏目录
+powershell -ExecutionPolicy Bypass -File scripts/build-mod.ps1 -Deploy -GameDir "E:\Games\The Planet Crafter"
+```
+
+部署产物路径：
+`D:\SteamLibrary\steamapps\common\The Planet Crafter\BepInEx\plugins\WispPlanetCrafterBridge\WispPlanetCrafterBridge.dll`
+
+## 配置项（`BepInEx/config/com.wisp.planetcrafter.bridge.cfg`）
+
+- `Bridge.BindAddress`（默认 `127.0.0.1`）
+- `Bridge.Port`（默认 `29480`）
+- `Companion.BackpackSize`（默认 `24`）
