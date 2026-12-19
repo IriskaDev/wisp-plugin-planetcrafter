@@ -18,6 +18,30 @@ import {
 } from '@wisp/plugin-api';
 import type { PcCharacterRuntime } from './runtime/character-runtime.js';
 
+/**
+ * 兼容不同版本的 `@wisp/plugin-api`：新版内核在 `ToolExecContext` 上提供
+ * 可选 `attachImages()` 供多模态工具附带临时图像；旧版缺失时优雅降级。
+ */
+interface PcToolImageAttachment {
+  readonly type: 'image';
+  readonly mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  readonly base64: string;
+  readonly altText?: string;
+}
+
+interface PcImageCapableExec {
+  readonly attachImages?: (images: readonly PcToolImageAttachment[]) => void;
+}
+
+function attachToolImageIfSupported(exec: ToolExecContext, image: PcToolImageAttachment): boolean {
+  const candidate = exec as unknown as PcImageCapableExec;
+  if (typeof candidate.attachImages !== 'function') {
+    return false;
+  }
+  candidate.attachImages([image]);
+  return true;
+}
+
 /** 11 个核心 `pc_*` 工具名称清单（顺序稳定）。 */
 export const PC_CORE_TOOL_NAMES = [
   'pc_observe',
@@ -671,17 +695,15 @@ export function createPcTools(
             message: res.message,
           };
         }
-        exec.attachImages?.([
-          {
-            type: 'image',
-            mimeType: res.mimeType,
-            base64: res.base64,
-            ...(res.altText !== undefined ? { altText: res.altText } : {}),
-          },
-        ]);
+        const attached = attachToolImageIfSupported(exec, {
+          type: 'image',
+          mimeType: res.mimeType,
+          base64: res.base64,
+          ...(res.altText !== undefined ? { altText: res.altText } : {}),
+        });
         return {
           ok: true,
-          attached: true,
+          attached,
           mimeType: res.mimeType,
           mode: res.mode ?? mode,
           ...(res.width !== undefined ? { width: res.width } : {}),
