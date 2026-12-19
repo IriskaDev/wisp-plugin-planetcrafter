@@ -14,6 +14,7 @@ import {
   type PcBridgeMethod,
   type PcBridgeRequestEnvelope,
   type PcBridgeResponseEnvelope,
+  type PcSurvivalMode,
   type PcWorldSnapshot,
 } from './bridge-protocol.js';
 
@@ -167,6 +168,8 @@ export interface PcBridgeSessionOptions {
   readonly address: PcBridgeAddressConfig;
   readonly requestTimeoutMs: number;
   readonly transportFactory: PcBridgeTransportFactory;
+  readonly skinIndex?: number;
+  readonly survivalMode?: PcSurvivalMode;
   readonly onIsolatedError?: (err: unknown, context: string) => void;
 }
 
@@ -229,9 +232,12 @@ export class PcBridgeSession {
         protocolVersion: PC_BRIDGE_PROTOCOL_VERSION,
         pluginId: 'wisp-plugin-planetcrafter',
       });
-      const spawnRes = await this.request('spawn_companion', {
+      const spawnParams: Record<string, Json> = {
         username: this.#opts.username,
-      });
+        ...(this.#opts.skinIndex !== undefined ? { skinIndex: this.#opts.skinIndex } : {}),
+        ...(this.#opts.survivalMode !== undefined ? { survivalMode: this.#opts.survivalMode } : {}),
+      };
+      const spawnRes = await this.request('spawn_companion', spawnParams);
       if (
         spawnRes !== null &&
         spawnRes !== undefined &&

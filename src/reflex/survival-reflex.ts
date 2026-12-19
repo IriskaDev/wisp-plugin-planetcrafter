@@ -1,32 +1,50 @@
 /**
- * Planet Crafter 轻量级生存反射检测器（低氧 / 低水 / 低血 / 基地断电预警）。
+ * Planet Crafter 四维生存反射检测器（低氧 / 低水 / 低血 / 环境伤害 / 基地断电 / 陨石雨预警）。
  */
 
-import type { PcWorldSnapshot } from '../connection/bridge-protocol.js';
+import type { PcDamageType, PcWorldSnapshot } from '../connection/bridge-protocol.js';
+import { DEFAULT_PC_ENV_DAMAGE_THRESHOLD } from '../config-schema.js';
 
 export interface PcReflexThresholds {
   readonly lowOxygen: number;
   readonly lowThirst: number;
   readonly lowHealth: number;
+  readonly envDamage?: number;
 }
 
+export type PcReflexAlertKind =
+  | 'low_oxygen'
+  | 'low_thirst'
+  | 'low_health'
+  | 'env_damage'
+  | 'power_blackout'
+  | 'meteor_rain';
+
 export interface PcReflexAlert {
-  readonly kind: 'low_oxygen' | 'low_thirst' | 'low_health' | 'power_blackout';
+  readonly kind: PcReflexAlertKind;
   readonly summary: string;
+}
+
+function formatDamageTypeLabel(kind: PcDamageType | undefined): string {
+  if (kind === 'toxic') return '毒性环境';
+  if (kind === 'lightning') return '雷电';
+  return '环境伤害';
 }
 
 export class PcSurvivalReflex {
   readonly #thresholds: PcReflexThresholds;
-  readonly #lastAlertAt = new Map<PcReflexAlert['kind'], number>();
+  readonly #envDamageThreshold: number;
+  readonly #lastAlertAt = new Map<PcReflexAlertKind, number>();
 
   constructor(thresholds: PcReflexThresholds) {
     this.#thresholds = thresholds;
+    this.#envDamageThreshold = thresholds.envDamage ?? DEFAULT_PC_ENV_DAMAGE_THRESHOLD;
   }
 
   evaluate(snap: PcWorldSnapshot, nowMs: number, cooldownMs = 20_000): readonly PcReflexAlert[] {
     const alerts: PcReflexAlert[] = [];
     const check = (
-      kind: PcReflexAlert['kind'],
+      kind: PcReflexAlertKind,
       active: boolean,
       summary: string,
     ): void => {
@@ -42,10 +60,14 @@ export class PcSurvivalReflex {
     };
 
     const v = snap.vitals;
+    const damages = v.damages ?? 0;
+    const dmgLabel = formatDamageTypeLabel(v.damagesType);
+    const shelterNote = v.autoShelterActive === true ? '（正在自动回舱避险）' : '';
+
     check(
       'low_oxygen',
       !v.inHabitat && v.oxygen <= this.#thresholds.lowOxygen,
-      `舱外氧气偏低（剩 ${Math.round(v.oxygen)}），建议尽快返回最近加压舱或使用氧气瓶`,
+      `舱外氧气偏低（剩 ${Math.round(v.oxygen)}）${shelterNote}，建议尽快返回最近加压舱或使用氧气瓶`,
     );
     check(
       'low_thirst',
@@ -55,12 +77,22 @@ export class PcSurvivalReflex {
     check(
       'low_health',
       v.health <= this.#thresholds.lowHealth,
-      `生命值偏低（剩 ${Math.round(v.health)}），注意补充状态或回舱休整`,
+      `生命值偏低（剩 ${Math.round(v.health)}）${shelterNote}，注意补充状态或回舱休整`,
+    );
+    check(
+      'env_damage',
+      damages >= this.#envDamageThreshold,
+      `累计${dmgLabel}较高（${Math.round(damages)}/${Math.round(v.maxDamages ?? 100)}）${shelterNote}，请尽快进入加压舱或远离危险区域`,
     );
     check(
       'power_blackout',
       snap.terraforming.blackout || snap.terraforming.powerProduced < snap.terraforming.powerConsumed,
-      '基地电力不足发生断电，需检查发电机或拆除冗余高耗能设备',
+      '基地电力不足发生断电，需检查发电机并避免继续增加高耗能设备',
+    );
+    check(
+      'meteor_rain',
+      snap.isRainingMeteor,
+      `正在发生陨石雨${shelterNote}，户外注意躲避落石并留意稀有掉落矿`,
     );
 
     return alerts;
@@ -69,6 +101,9 @@ export class PcSurvivalReflex {
   formatViewLine(snap: PcWorldSnapshot): string | null {
     const v = snap.vitals;
     const issues: string[] = [];
+    if (v.autoShelterActive === true) {
+      issues.push('正在自动回舱避险');
+    }
     if (!v.inHabitat && v.oxygen <= this.#thresholds.lowOxygen) {
       issues.push(`舱外低氧(${Math.round(v.oxygen)})`);
     }
@@ -78,8 +113,16 @@ export class PcSurvivalReflex {
     if (v.health <= this.#thresholds.lowHealth) {
       issues.push(`低血(${Math.round(v.health)})`);
     }
+    const damages = v.damages ?? 0;
+    if (damages >= this.#envDamageThreshold) {
+      const dmgLabel = formatDamageTypeLabel(v.damagesType);
+      issues.push(`${dmgLabel}(${Math.round(damages)})`);
+    }
     if (snap.terraforming.blackout) {
       issues.push('基地停电');
+    }
+    if (snap.isRainingMeteor) {
+      issues.push('陨石雨');
     }
     return issues.length > 0 ? `- 生存警示：${issues.join('｜')}` : null;
   }
